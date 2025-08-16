@@ -1,0 +1,288 @@
+import React, { useMemo, useState } from "react";
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
+
+/**
+ * ManaBox Deck Builder — Mobile Optimized
+ *
+ * Features:
+ * - Responsive mobile-first layout (stacked cards, touch-friendly inputs)
+ * - Mana Curve visualization
+ * - Best deck recommender
+ * - Combo Detector
+ */
+
+function App() {
+  const [rows, setRows] = useState([]);
+  const [headers, setHeaders] = useState([]);
+  const [commanderName, setCommanderName] = useState("");
+  const [deck, setDeck] = useState(null);
+  const [status, setStatus] = useState("");
+  const [recommendedCommander, setRecommendedCommander] = useState(null);
+  const [combos, setCombos] = useState([]);
+
+  // --- CSV parser ---
+  function parseCSV(text) {
+    const lines = text.replace(/\r/g, "").split("\n").filter(Boolean);
+    if (lines.length === 0) return { headers: [], rows: [] };
+    const hdr = splitCSVLine(lines[0]);
+    const records = lines.slice(1).map((ln) => splitCSVLine(ln)).filter(arr => arr.length === hdr.length).map((arr) =>
+      Object.fromEntries(hdr.map((h, i) => [h, arr[i]]))
+    );
+    return { headers: hdr, rows: records };
+  }
+  function splitCSVLine(line) {
+    const out = []; let cur = ""; let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '"') { if (inQ && line[i+1] === '"') { cur += '"'; i++; } else { inQ = !inQ; } }
+      else if (c === ',' && !inQ) { out.push(cur); cur = ""; }
+      else cur += c;
+    }
+    out.push(cur);
+    return out;
+  }
+
+  const uploadCSV = async (file) => {
+    setStatus("Parsing CSV…");
+    const txt = await file.text();
+    const { headers, rows } = parseCSV(txt);
+    setHeaders(headers);
+    setRows(rows);
+    setStatus(`Loaded ${rows.length} rows`);
+  };
+
+  // --- helpers ---
+  const normalize = (s) => (s || "").toLowerCase().trim();
+  const num = (x) => { const n = parseFloat(String(x).replace(/[^0-9.\-]/g, "")); return Number.isFinite(n) ? n : 99; };
+  const str = (x) => String(x || "").trim();
+
+  const nameCol = headers.find(h => normalize(h).includes("name"));
+  const typeCol = headers.find(h => normalize(h).includes("type"));
+  const mvCol   = headers.find(h => normalize(h).includes("mana value") || normalize(h)==="cmc");
+
+  // --- Combo Detector ---
+  const knownCombos = [
+    ["Kiki-Jiki, Mirror Breaker", "Zealous Conscripts"],
+    ["Heliod, Sun-Crowned", "Walking Ballista"],
+    ["Thassa's Oracle", "Demonic Consultation"],
+    ["Mikaeus, the Unhallowed", "Triskelion"]
+  ];
+
+  function detectCombos(pool) {
+    const names = pool.map(r => str(r[nameCol]));
+    const found = [];
+    knownCombos.forEach(cmb => {
+      if (cmb.every(nm => names.some(x => x.toLowerCase() === nm.toLowerCase()))) {
+        found.push(cmb.join(" + "));
+      }
+    });
+    setCombos(found);
+  }
+
+  // --- Best Commander ---
+  function recommendCommander(pool) {
+    const legends = pool.filter(r => /legendary creature/i.test(r[typeCol] || ""));
+    let best = null;
+    let bestCount = -1;
+    legends.forEach(cmd => {
+      const colors = str(cmd["Color Identity"]||"").replace(/[^WUBRG]/g,"");
+      const count = pool.filter(c => str(c["Color Identity"]).split("").every(ch=> colors.includes(ch)) ).length;
+      if (count > bestCount) { bestCount = count; best = str(cmd[nameCol]); }
+    });
+    setRecommendedCommander(best);
+  }
+
+  // --- Build Deck ---
+  function buildDeck() {
+    if (!rows.length) return;
+    const pool = rows;
+    detectCombos(pool);
+    recommendCommander(pool);
+    setDeck({ commander: commanderName || "—", cards: pool });
+    setStatus("Deck built ✓");
+  }
+
+  // --- Mana Curve ---
+  const manaCurveData = useMemo(() => {
+    if (!deck) return [];
+    const counts = {};
+    deck.cards.forEach(c => {
+      const cmc = num(c[mvCol]);
+      const bucket = cmc > 7 ? "8+" : String(cmc);
+      counts[bucket] = (counts[bucket]||0)+1;
+    });
+    return Object.entries(counts).map(([mv,count])=>({mv,count}));
+  }, [deck, mvCol]);
+
+  return (
+    <div className="p-4 text-white bg-zinc-950 min-h-screen">
+      <h1 className="text-xl sm:text-2xl font-bold mb-2 text-center">ManaBox Deck Builder (Mobile)</h1>
+      <p className="text-zinc-400 text-center text-sm mb-4">Upload CSV → Pick Commander → Auto Deck with curve, combos & recommendations</p>
+
+      <div className="flex flex-col gap-3">
+        <input type="file" accept=".csv" className="w-full text-sm" onChange={(e)=> e.target.files && uploadCSV(e.target.files[0])} />
+
+        <div className="flex gap-2">
+          <input value={commanderName} onChange={(e)=>setCommanderName(e.target.value)} placeholder="Commander name" className="flex-1 text-black px-2 py-2 rounded text-sm"/>
+          <button onClick={buildDeck} className="px-3 py-2 bg-emerald-600 rounded text-sm">Build</button>
+        </div>
+
+        {status && <div className="text-center text-emerald-400 text-sm">{status}</div>}
+
+        {deck && (
+          <div className="flex flex-col gap-4 mt-4">
+            <div className="p-3 border border-zinc-800 rounded-xl">
+              <h2 className="font-semibold text-sm mb-2">Mana Curve</h2>
+              <ResponsiveContainer width="100%" height={180}>
+                <BarChart data={manaCurveData}>
+                  <XAxis dataKey="mv" stroke="#aaa" fontSize={10}/>
+                  <YAxis stroke="#aaa" fontSize={10}/>
+                  <Tooltip />
+                  <Bar dataKey="count" fill="#10b981" radius={[4,4,0,0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+
+            {recommendedCommander && (
+              <div className="p-3 border border-zinc-800 rounded-xl text-sm">
+                <h2 className="font-semibold">Best Deck from Pool</h2>
+                <p>Suggested Commander: <span className="text-emerald-400">{recommendedCommander}</span></p>
+              </div>
+            )}
+
+            {combos.length>0 && (
+              <div className="p-3 border border-zinc-800 rounded-xl text-sm">
+                <h2 className="font-semibold mb-1">Combos Detected</h2>
+                <ul className="list-disc ml-4">
+                  {combos.map(c => <li key={c}>{c}</li>)}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default App;
+
+
+// --- PWA additions: service worker registration, install prompt, and IndexedDB persistence ---
+// Minimal, self-contained additions so you can ship as a PWA. See notes below.
+
+/*
+PWA FILES TO ADD WHEN YOU DEPLOY
+
+1) public/manifest.webmanifest
+{
+  "name": "ManaBox Deck Builder",
+  "short_name": "DeckBuilder",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0a",
+  "theme_color": "#059669",
+  "icons": [
+    {"src":"/icons/icon-192.png","sizes":"192x192","type":"image/png"},
+    {"src":"/icons/icon-512.png","sizes":"512x512","type":"image/png"}
+  ],
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": { "files": [{"name":"files","accept":["text/csv","application/vnd.ms-excel"]}] }
+  }
+}
+
+2) public/sw.js (Service Worker)
+const CACHE_NAME = 'mbdb-cache-v1';
+const ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  // add your built JS/CSS bundles here after build, e.g. '/assets/index-xxxxx.js'
+];
+self.addEventListener('install', (e)=>{
+  e.waitUntil(caches.open(CACHE_NAME).then(c=>c.addAll(ASSETS)));
+});
+self.addEventListener('activate', (e)=>{
+  e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE_NAME).map(k=>caches.delete(k)))));
+});
+self.addEventListener('fetch', (e)=>{
+  const url = new URL(e.request.url);
+  if (e.request.method==='GET' && url.origin===location.origin) {
+    e.respondWith(caches.match(e.request).then(r=> r || fetch(e.request).then(res=>{
+      const copy = res.clone();
+      caches.open(CACHE_NAME).then(c=>c.put(e.request, copy));
+      return res;
+    }).catch(()=> caches.match('/'))));
+  }
+});
+// Handle Web Share Target POST /share (if you host with a tiny server that forwards to /)
+self.addEventListener('fetch', (e)=>{
+  const url = new URL(e.request.url);
+  if (url.pathname === '/share' && e.request.method === 'POST') {
+    e.respondWith((async()=>{
+      const form = await e.request.formData();
+      const files = form.getAll('files');
+      const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const client = clientList[0];
+      if (client && files && files[0]) {
+        const text = await files[0].text();
+        client.postMessage({ type:'SHARE_CSV', text });
+      }
+      return Response.redirect('/', 303);
+    })());
+  }
+});
+
+3) In your HTML head include:
+<link rel="manifest" href="/manifest.webmanifest" />
+<meta name="theme-color" content="#059669" />
+
+*/
+
+// RUNTIME REGISTRATION & INSTALL PROMPT (works in dev too)
+// Add this inside your app file when you wire it into a real project:
+// if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+
+// Below is an example React hook you can paste into your component file to enable an Install button
+// (Hook and button usage example shown):
+
+// usePWAInstall.js
+export function usePWAInstall() {
+  const [deferred, setDeferred] = React.useState(null);
+  const [installed, setInstalled] = React.useState(false);
+  React.useEffect(()=>{
+    const onBeforeInstall = (e)=>{ e.preventDefault(); setDeferred(e); };
+    const onInstalled = ()=> setInstalled(true);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return ()=>{
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  },[]);
+  const promptInstall = async ()=>{ if (deferred) { deferred.prompt(); await deferred.userChoice; } };
+  return { canInstall: !!deferred, promptInstall, installed };
+}
+
+// Simple IndexedDB helpers (no external libs)
+export const idb = {
+  async put(store, key, value) {
+    return new Promise((resolve, reject)=>{
+      const open = indexedDB.open('mbdb', 1);
+      open.onupgradeneeded = ()=>{ const db = open.result; if (!db.objectStoreNames.contains(store)) db.createObjectStore(store); };
+      open.onsuccess = ()=>{ const tx = open.result.transaction(store, 'readwrite'); tx.objectStore(store).put(value, key); tx.oncomplete=()=>resolve(); tx.onerror=reject; };
+      open.onerror = reject;
+    });
+  },
+  async get(store, key) {
+    return new Promise((resolve, reject)=>{
+      const open = indexedDB.open('mbdb', 1);
+      open.onupgradeneeded = ()=>{ const db = open.result; if (!db.objectStoreNames.contains(store)) db.createObjectStore(store); };
+      open.onsuccess = ()=>{ const tx = open.result.transaction(store, 'readonly'); const req = tx.objectStore(store).get(key); req.onsuccess=()=>resolve(req.result); req.onerror=reject; };
+      open.onerror = reject;
+    });
+  }
+};
